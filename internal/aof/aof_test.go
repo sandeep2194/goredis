@@ -40,10 +40,10 @@ func TestAppendReplayRoundTrip(t *testing.T) {
 		t.Run(string(p), func(t *testing.T) {
 			l, path := openTemp(t, p)
 			want := [][]string{{"SET", "k", "v"}, {"RPUSH", "l", "a", "b\r\nc", ""}}
-			if err := l.Append(want[:1]); err != nil {
+			if _, err := l.Append(want[:1]); err != nil {
 				t.Fatal(err)
 			}
-			if err := l.Append(want[1:]); err != nil {
+			if _, err := l.Append(want[1:]); err != nil {
 				t.Fatal(err)
 			}
 			if err := l.Close(); err != nil {
@@ -58,7 +58,7 @@ func TestAppendReplayRoundTrip(t *testing.T) {
 
 func TestReplayTruncatesTornTail(t *testing.T) {
 	l, path := openTemp(t, Never)
-	if err := l.Append([][]string{{"SET", "a", "1"}, {"SET", "b", "2"}}); err != nil {
+	if _, err := l.Append([][]string{{"SET", "a", "1"}, {"SET", "b", "2"}}); err != nil {
 		t.Fatal(err)
 	}
 	if err := l.Close(); err != nil {
@@ -81,7 +81,7 @@ func TestReplayTruncatesTornTail(t *testing.T) {
 	if n != 2 {
 		t.Fatalf("replayed %d commands, want the 2 complete ones", n)
 	}
-	if err := l2.Append([][]string{{"SET", "d", "4"}}); err != nil {
+	if _, err := l2.Append([][]string{{"SET", "d", "4"}}); err != nil {
 		t.Fatal(err)
 	}
 	if err := l2.Close(); err != nil {
@@ -112,7 +112,7 @@ func TestReplayRejectsDamageInTheMiddle(t *testing.T) {
 func TestRewriteReplacesFileAndKeepsAppending(t *testing.T) {
 	l, path := openTemp(t, Always)
 	for range 100 {
-		if err := l.Append([][]string{{"INCR", "counter"}}); err != nil {
+		if _, err := l.Append([][]string{{"INCR", "counter"}}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -124,7 +124,7 @@ func TestRewriteReplacesFileAndKeepsAppending(t *testing.T) {
 	if l.Size() >= before || l.BaseSize() != l.Size() {
 		t.Fatalf("size %d (base %d) not smaller than %d", l.Size(), l.BaseSize(), before)
 	}
-	if err := l.Append([][]string{{"INCR", "counter"}}); err != nil {
+	if _, err := l.Append([][]string{{"INCR", "counter"}}); err != nil {
 		t.Fatal(err)
 	}
 	if err := l.Close(); err != nil {
@@ -147,5 +147,26 @@ func TestParsePolicy(t *testing.T) {
 	}
 	if _, err := ParsePolicy("sometimes"); err == nil {
 		t.Fatal("an unknown policy is an error, not a default")
+	}
+}
+
+func TestSyncCoversEarlierAppends(t *testing.T) {
+	l, _ := openTemp(t, Always)
+	first, err := l.Append([][]string{{"SET", "a", "1"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := l.Append([][]string{{"SET", "b", "2"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if second <= first {
+		t.Fatalf("sequence must grow: %d then %d", first, second)
+	}
+	if err := l.Sync(second); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.Sync(first); err != nil { // already covered: must return at once
+		t.Fatal(err)
 	}
 }

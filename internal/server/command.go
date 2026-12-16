@@ -66,6 +66,9 @@ func (x *call) log() { x.propagate(x.args...) }
 // propagate records a command for the append-only file. Commands that depend
 // on the clock or on chance are logged in a deterministic form.
 func (x *call) propagate(args ...string) {
+	if x.s.aof == nil { // nothing to log to (this includes replay)
+		return
+	}
 	x.s.pending = append(x.s.pending, args)
 }
 
@@ -90,8 +93,9 @@ func (s *Server) run(c *client, cmd *command, args []string) {
 	}
 	s.mu.Lock()
 	cmd.fn(x)
-	s.commitLocked()
+	seq := s.commitLocked()
 	s.mu.Unlock()
+	s.waitDurable(seq)
 }
 
 // Errors carry their full reply text, kind included.

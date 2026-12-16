@@ -45,7 +45,12 @@ type Log struct {
 	policy Policy
 	log    *slog.Logger
 
+	// syncMu serialises fsync calls and guards synced. It is taken before mu.
+	syncMu sync.Mutex
+	synced uint64 // every Append up to this sequence number is on disk
+
 	mu       sync.Mutex
+	seq      uint64 // sequence number of the last Append
 	f        *os.File
 	size     int64
 	baseSize int64 // size after the last rewrite (or at open)
@@ -150,9 +155,14 @@ func (l *Log) truncate(size int64) error {
 	return nil
 }
 
-// Append writes the commands as one block. With the Always policy it returns
-// only after the data reached the disk.
-func (l *Log) Append(cmds [][]string) error {
+// Policy returns the fsync policy.
+func (l *Log) Policy() Policy { return l.policy }
+
+// Append writes the commands as one block and returns its sequence number.
+// It never waits for the disk: with the Always policy the caller releases
+// whatever lock orders its writes and then calls Sync(seq), so that
+// concurrent writers share one fsync (group commit).
+func (l *Log) Append(cmds [][]string) (uint64, error) {
 	var buf []byte
 	for _, c := range cmds {
 		buf = resp.AppendCommand(buf, c...)
@@ -160,17 +170,36 @@ func (l *Log) Append(cmds [][]string) error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if l.closed {
-		return errors.New("aof is closed")
+		return 0, errors.New("aof is closed")
 	}
 	n, err := l.f.Write(buf)
 	l.size += int64(n)
 	if err != nil {
-		return fmt.Errorf("write aof: %w", err)
+		return 0, fmt.Errorf("write aof: %w", err)
 	}
 	l.dirty = true
-	if l.policy == Always {
-		return l.syncLocked()
+	l.seq++
+	return l.seq, nil
+}
+
+// Sync returns once the Append with sequence number seq is on disk. One
+// caller's fsync also covers everything appended before it started, so
+// writers that arrive while an fsync is running are served by the next one
+// together.
+func (l *Log) Sync(seq uint64) error {
+	l.syncMu.Lock()
+	defer l.syncMu.Unlock()
+	if l.synced >= seq {
+		return nil
 	}
+	l.mu.Lock()
+	target, f := l.seq, l.f
+	l.dirty = false
+	l.mu.Unlock()
+	if err := f.Sync(); err != nil {
+		return fmt.Errorf("fsync aof: %w", err)
+	}
+	l.synced = target
 	return nil
 }
 
@@ -215,6 +244,8 @@ func (l *Log) syncLoop() {
 // file. The caller must hold off every writer while Rewrite runs, otherwise
 // commands appended in between are lost.
 func (l *Log) Rewrite(fn func(e *Emitter)) error {
+	l.syncMu.Lock() // no fsync may run on the file being replaced
+	defer l.syncMu.Unlock()
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if l.closed {
@@ -248,12 +279,14 @@ func (l *Log) Rewrite(fn func(e *Emitter)) error {
 	if err = l.f.Close(); err != nil {
 		l.log.Warn("closing the old aof", "err", err)
 	}
-	l.f, l.size, l.baseSize, l.dirty = nf, em.n, em.n, false
+	l.f, l.size, l.baseSize, l.dirty, l.synced = nf, em.n, em.n, false, l.seq
 	return nil
 }
 
 // Close syncs and closes the file.
 func (l *Log) Close() error {
+	l.syncMu.Lock()
+	defer l.syncMu.Unlock()
 	l.mu.Lock()
 	if l.closed {
 		l.mu.Unlock()

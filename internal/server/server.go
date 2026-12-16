@@ -149,17 +149,23 @@ func (s *Server) replay(l *aof.Log) (int, error) {
 // removal is logged as a DEL so replay does not depend on the clock.
 func (s *Server) onExpire(key string) {
 	s.expired++
+	if s.aof == nil {
+		return
+	}
 	s.pending = append(s.pending, []string{"DEL", key})
 }
 
-// commitLocked appends the commands a finished command asked to log. The
-// caller holds mu, which keeps the file in execution order.
-func (s *Server) commitLocked() {
+// commitLocked appends the commands a finished command asked to log and
+// returns the log sequence number to wait for (0 if nothing was appended).
+// The caller holds mu, which keeps the file in execution order.
+func (s *Server) commitLocked() uint64 {
 	if len(s.pending) == 0 {
-		return
+		return 0
 	}
+	var seq uint64
 	if s.aof != nil {
-		if err := s.aof.Append(s.pending); err != nil {
+		var err error
+		if seq, err = s.aof.Append(s.pending); err != nil {
 			// The reply may already be written to the client; the write is
 			// lost. Redis aborts the process here under fsync always.
 			s.log.Error("aof append failed; recent writes are not durable", "err", err)
@@ -167,6 +173,19 @@ func (s *Server) commitLocked() {
 	}
 	clear(s.pending)
 	s.pending = s.pending[:0]
+	return seq
+}
+
+// waitDurable blocks, outside the big lock, until a write is on disk when the
+// policy is fsync always. The reply is still only buffered at this point, so
+// the client is not answered before its write is safe.
+func (s *Server) waitDurable(seq uint64) {
+	if seq == 0 || s.aof == nil || s.aof.Policy() != aof.Always {
+		return
+	}
+	if err := s.aof.Sync(seq); err != nil {
+		s.log.Error("aof fsync failed; recent writes are not durable", "err", err)
+	}
 }
 
 // Serve accepts connections on l until ctx is cancelled or the listener

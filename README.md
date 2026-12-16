@@ -96,7 +96,7 @@ block, and replay applies it as a unit.
 
 | `-fsync` | durability | cost |
 |---|---|---|
-| `always` | nothing acknowledged is lost | one `fsync` per write command, inside the lock |
+| `always` | nothing acknowledged is lost | an `fsync` before the reply; concurrent writers share one (group commit) |
 | `everysec` | up to about a second lost on a crash | a background `fsync` once a second |
 | `no` | whatever the OS had not flushed | none |
 
