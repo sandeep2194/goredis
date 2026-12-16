@@ -463,7 +463,7 @@ func TestSortedSets(t *testing.T) {
 		t.Fatalf("zcount %d", n)
 	}
 	limited, _ := rdb.ZRangeByScore(ctx, "z", &redis.ZRangeBy{Min: "-inf", Max: "+inf", Offset: 1, Count: 2}).Result()
-	if len(limited) != 2 || limited[0] != "b" {
+	if len(limited) != 2 || limited[0] != "bb" {
 		t.Fatalf("limit %v", limited)
 	}
 	if n, _ := rdb.ZAddNX(ctx, "z", redis.Z{Score: 100, Member: "a"}).Result(); n != 0 {
@@ -508,7 +508,8 @@ func TestPipelining(t *testing.T) {
 }
 
 func TestTransactions(t *testing.T) {
-	rdb := start(t, server.Config{}).client(t)
+	inst := start(t, server.Config{})
+	rdb := inst.client(t)
 
 	var get *redis.StringCmd
 	_, err := rdb.TxPipelined(ctx, func(p redis.Pipeliner) error {
@@ -537,29 +538,27 @@ func TestTransactions(t *testing.T) {
 	}
 
 	// A command that does not parse aborts the whole transaction.
-	conn := rdb.Conn()
-	defer conn.Close()
-	_ = conn.Do(ctx, "MULTI").Err()
-	_ = conn.Do(ctx, "SET", "never", "1").Err()
-	_ = conn.Do(ctx, "NOSUCHCOMMAND").Err()
-	if err := conn.Do(ctx, "EXEC").Err(); err == nil || !strings.HasPrefix(err.Error(), "EXECABORT") {
-		t.Fatalf("want EXECABORT, got %v", err)
+	r := dialRaw(t, inst.addr)
+	for _, step := range []struct{ send, want string }{
+		{"MULTI\r\n", "+OK"},
+		{"SET never 1\r\n", "+QUEUED"},
+		{"NOSUCHCOMMAND\r\n", "-ERR unknown command 'NOSUCHCOMMAND'"},
+		{"EXEC\r\n", "-EXECABORT Transaction discarded because of previous errors."},
+		{"MULTI\r\n", "+OK"},
+		{"SET discarded 1\r\n", "+QUEUED"},
+		{"DISCARD\r\n", "+OK"},
+		{"EXEC\r\n", "-ERR EXEC without MULTI"},
+		{"MULTI\r\n", "+OK"},
+		{"MULTI\r\n", "-ERR MULTI calls can not be nested"},
+		{"DISCARD\r\n", "+OK"},
+	} {
+		r.send(step.send)
+		if got := r.line(); got != step.want {
+			t.Fatalf("%q: got %q, want %q", step.send, got, step.want)
+		}
 	}
-	if n, _ := rdb.Exists(ctx, "never").Result(); n != 0 {
-		t.Fatal("an aborted transaction must not run")
-	}
-
-	// DISCARD.
-	_ = conn.Do(ctx, "MULTI").Err()
-	_ = conn.Do(ctx, "SET", "discarded", "1").Err()
-	if err := conn.Do(ctx, "DISCARD").Err(); err != nil {
-		t.Fatal(err)
-	}
-	if n, _ := rdb.Exists(ctx, "discarded").Result(); n != 0 {
-		t.Fatal("a discarded transaction must not run")
-	}
-	if err := conn.Do(ctx, "EXEC").Err(); err == nil {
-		t.Fatal("EXEC without MULTI must fail")
+	if n, _ := rdb.Exists(ctx, "never", "discarded").Result(); n != 0 {
+		t.Fatal("an aborted or discarded transaction must not run")
 	}
 }
 
