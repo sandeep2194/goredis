@@ -15,9 +15,9 @@ import (
 // Limits match the defaults of Redis: they stop a client from making the
 // server allocate memory for data that never arrives.
 const (
-	MaxBulkLen   = 512 << 20 // bytes in one argument
-	MaxArgs      = 1 << 20   // arguments in one command
-	smallBulk    = 64 << 10  // bulk strings up to this size are allocated up front
+	MaxBulkLen = 512 << 20 // bytes in one argument
+	MaxArgs    = 1 << 20   // arguments in one command
+	smallBulk  = 64 << 10  // bulk strings up to this size are allocated up front
 )
 
 // ProtocolError means the client sent bytes that are not valid RESP. The

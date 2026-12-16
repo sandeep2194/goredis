@@ -60,10 +60,10 @@ func TestReadCommandErrors(t *testing.T) {
 		"*1\r\n$abc\r\n",
 		"*2000000\r\n",
 		"*1\r\n$536870913\r\n",
-		"*1\n$3\r\nabc\r\n",                        // bare LF in a header
-		"*1\r\n$3\nabc\r\n",                        // bare LF in a header
+		"*1\n$3\r\nabc\r\n", // bare LF in a header
+		"*1\r\n$3\nabc\r\n", // bare LF in a header
 		"*" + strings.Repeat("1", 70<<10) + "\r\n", // header line too long
-		strings.Repeat("a", 70<<10),                 // inline line too long
+		strings.Repeat("a", 70<<10),                // inline line too long
 	} {
 		assertProtocolError(t, in)
 	}
