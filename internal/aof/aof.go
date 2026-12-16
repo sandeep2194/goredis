@@ -237,7 +237,7 @@ func (l *Log) Rewrite(fn func(e *Emitter)) error {
 	if err = errors.Join(err, tmp.Close()); err != nil {
 		return errors.Join(fmt.Errorf("write rewrite file: %w", err), os.Remove(tmpPath))
 	}
-	if err := os.Rename(tmpPath, l.path); err != nil {
+	if err = os.Rename(tmpPath, l.path); err != nil {
 		return errors.Join(fmt.Errorf("install rewritten aof: %w", err), os.Remove(tmpPath))
 	}
 	// The old descriptor now points at the unlinked file: switch to the new one.
@@ -245,7 +245,7 @@ func (l *Log) Rewrite(fn func(e *Emitter)) error {
 	if err != nil {
 		return fmt.Errorf("reopen aof: %w", err)
 	}
-	if err := l.f.Close(); err != nil {
+	if err = l.f.Close(); err != nil {
 		l.log.Warn("closing the old aof", "err", err)
 	}
 	l.f, l.size, l.baseSize, l.dirty = nf, em.n, em.n, false

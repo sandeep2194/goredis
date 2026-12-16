@@ -107,7 +107,6 @@ var (
 	errMinMaxNotFlt  = errors.New("ERR min or max is not a float")
 	errIndexRange    = errors.New("ERR index out of range")
 	errAOFOff        = errors.New("ERR the append-only file is not enabled")
-	errOddArgs       = errors.New("ERR wrong number of arguments")
 	errNXXXIncompat  = errors.New("ERR XX and NX options at the same time are not compatible")
 	errNotImplmented = errors.New("ERR this option is not supported by goredis")
 )
