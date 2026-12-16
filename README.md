@@ -176,4 +176,75 @@ CI runs gofmt, `go vet`, `golangci-lint` (config in `.golangci.yml`), the tests 
 
 ## Benchmarks
 
-BENCH_PLACEHOLDER
+`scripts/bench.sh` builds goredis, starts it and Redis 7.4 in containers
+with one CPU each on a throw-away Docker network, and drives both with the stock `redis-benchmark`
+(200,000 requests per test, 100,000 random keys, 50 connections). Run it yourself: it needs only Docker.
+
+The numbers below are from one run on a shared 2-CPU test runner, where the load generator and both servers compete
+for the same two cores. Treat them as indicative: the ratios are meaningful, the absolute figures are not, and
+single tests move by 10-20% between runs.
+
+
+**50 clients, no pipelining, no persistence**
+
+| test | Redis (req/s) | goredis (req/s) | goredis / Redis |
+|---|---:|---:|---:|
+| SET | 117440 | 96200 | 0.82 |
+| GET | 124378 | 98765 | 0.79 |
+| INCR | 126582 | 75758 | 0.60 |
+| LPUSH | 125156 | 92166 | 0.74 |
+| RPUSH | 127307 | 91912 | 0.72 |
+| LPOP | 128370 | 99256 | 0.77 |
+| RPOP | 121877 | 99800 | 0.82 |
+| SADD | 124301 | 99900 | 0.80 |
+| HSET | 126743 | 91533 | 0.72 |
+| SPOP | 126103 | 94429 | 0.75 |
+| ZADD | 124922 | 55726 | 0.45 |
+| LRANGE_100 | 37265 | 33858 | 0.91 |
+| MSET (10 keys) | 91408 | 44101 | 0.48 |
+
+**50 clients, pipeline depth 16, no persistence**
+
+| test | Redis (req/s) | goredis (req/s) | goredis / Redis |
+|---|---:|---:|---:|
+| SET | 796813 | 419287 | 0.53 |
+| GET | 938967 | 336134 | 0.36 |
+| INCR | 917431 | 284900 | 0.31 |
+| LPUSH | 476190 | 399202 | 0.84 |
+| RPUSH | 985222 | 507614 | 0.52 |
+| LPOP | 657895 | 437637 | 0.67 |
+| RPOP | 819672 | 662252 | 0.81 |
+| SADD | 904977 | 327332 | 0.36 |
+| HSET | 687285 | 310559 | 0.45 |
+| SPOP | 896861 | 331675 | 0.37 |
+| ZADD | 406504 | 128452 | 0.32 |
+| LRANGE_100 | 42301 | 41537 | 0.98 |
+| MSET (10 keys) | 202840 | 95420 | 0.47 |
+
+**SET, 50 clients, append-only file, fsync everysec**
+
+| test | Redis (req/s) | goredis (req/s) | goredis / Redis |
+|---|---:|---:|---:|
+| SET | 117096 | 60957 | 0.52 |
+
+**SET, 50 clients, append-only file, fsync always**
+
+| test | Redis (req/s) | goredis (req/s) | goredis / Redis |
+|---|---:|---:|---:|
+| SET | 39487 | 33294 | 0.84 |
+
+
+How to read them:
+
+- **Without pipelining** goredis reaches roughly 0.7-0.8 of Redis on simple commands. At 50 connections the
+  bottleneck is the system call per request on both sides, and Go's netpoller costs a little more than Redis' epoll loop.
+- **Pipelined**, where per-command cost dominates, the gap widens to 0.3-0.5 on simple commands. This is the honest price of
+  Go: allocations per command (arguments are copied into strings, replies are built in a buffer), a garbage
+  collector, and a mutex around every command. Redis does none of these.
+- **`ZADD` and `MSET`** are the weakest. `ZADD` allocates a skip-list node and updates a map per member. `MSET`
+  allocates ten entries. Both would gain from pooling nodes and avoiding the string copy of arguments.
+- **List commands** are close to Redis: the ring buffer does the same O(1) work and the cost is mostly I/O.
+- **Persistence.** With `everysec`, goredis writes each command to the file with its own `write` call; Redis
+  buffers and writes once per event-loop iteration, which accounts for the 0.5. With `always`, goredis is
+  at 0.84 of Redis because concurrent writers share an `fsync` (group commit). Before group commit, every
+  write paid for its own `fsync` under the global lock and the same test ran at 3% of Redis.
