@@ -112,3 +112,6 @@ func AppendCommand(dst []byte, args ...string) []byte {
 	}
 	return dst
 }
+
+// Discard drops everything buffered without sending it.
+func (w *Writer) Discard() { w.buf = w.buf[:0] }
